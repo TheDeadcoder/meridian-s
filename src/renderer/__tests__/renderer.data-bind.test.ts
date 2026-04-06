@@ -734,6 +734,49 @@ describe("mapAttributes", () => {
   test("should return empty array for empty attributes input", () => {
     expect(mapAttributes(item, 0, [])).toEqual([]);
   });
+
+  test("should preserve label and type on value attributes", () => {
+    const attrs: AttributeType[] = [
+      { value: ".rating", label: "Rating", type: "number", roles: ["key-attribute"] },
+    ];
+    const result = mapAttributes(item, 0, attrs);
+    expect(result[0]).toMatchObject({
+      label: "Rating",
+      type: "number",
+      value: 4.2,
+      roles: ["key-attribute"],
+    });
+  });
+
+  test("should handle attribute with no value path (fallback)", () => {
+    const attrs: AttributeType[] = [{ label: "Static", roles: ["tag"] }];
+    const result = mapAttributes(item, 0, attrs);
+    // When value path is empty string, resolveValue returns the item itself or undefined
+    expect(result[0]).toMatchObject({ label: "Static", roles: ["tag"] });
+  });
+
+  test("should handle deeply nested groups", () => {
+    const attrs: AttributeType[] = [
+      {
+        label: "Outer",
+        attributes: [
+          {
+            label: "Inner",
+            attributes: [
+              { value: ".title", roles: ["title"] },
+            ],
+          },
+        ],
+      },
+    ];
+    const result = mapAttributes(item, 0, attrs);
+    const outer = result[0] as any;
+    expect(outer.label).toBe("Outer");
+    expect(outer.attributes).toHaveLength(1);
+    const inner = outer.attributes[0] as any;
+    expect(inner.label).toBe("Inner");
+    expect(inner.attributes[0]).toMatchObject({ value: "iPhone 16 Pro Max" });
+  });
 });
 
 // ── mapDataToFetchedItems ────────────────────────────────────────────
@@ -817,6 +860,32 @@ describe("mapDataToFetchedItems", () => {
     expect(items[0].internalAttributes[0]).toMatchObject({ value: "32.84991" });
     expect(items[0].internalAttributes[1]).toMatchObject({ value: "-117.2733" });
   });
+
+  test("should apply transform bindings (features map)", () => {
+    const productData = phoneRawData.filter((d) => d.type === "product");
+    const items = mapDataToFetchedItems(productData, phoneBindingWithTransforms);
+
+    // title + brand + features + capacity-group = 4 attributes
+    expect(items[0].attributes.length).toBeGreaterThanOrEqual(3);
+    // Features attr (index 2): map:"." on a string array returns the array as value
+    // (group creation only triggers for roles including "features", not "spec")
+    const featuresAttr = items[0].attributes[2] as any;
+    expect(featuresAttr.roles).toContain("spec");
+    expect(featuresAttr.value).toEqual(["Action button", "A18 Pro chip", "48MP camera"]);
+
+    // Capacity attr (index 3): map with object attributes creates groups
+    const capacityAttr = items[0].attributes[3] as any;
+    expect(capacityAttr.attributes).toBeDefined();
+    expect(capacityAttr.attributes.length).toBe(2); // 2 capacity options for iPhone
+  });
+
+  test("should handle single-item data array", () => {
+    const singleItem = [phoneRawData[0]];
+    const items = mapDataToFetchedItems(singleItem, phoneBinding);
+    expect(items).toHaveLength(1);
+    expect(items[0].itemId).toBe("iphone-16-pro-max");
+    expect(items[0].index).toBe(0);
+  });
 });
 
 // ── getFetchedODIFromData ────────────────────────────────────────────
@@ -876,6 +945,53 @@ describe("getFetchedODIFromData", () => {
     expect(result).not.toBeNull();
     const firstItem = result!.dataBinding[0].items[0];
     expect(firstItem.overviewIndex).toBeDefined();
+    spy.mockRestore();
+  });
+
+  test("should handle multiple data sources", () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const productData = phoneRawData.filter((d) => d.type === "product");
+    const odi = {
+      dataBinding: [
+        { id: "phones", binding: phoneBinding },
+        { id: "hotels", binding: hotelBinding },
+      ],
+      overviews: [
+        { type: "list", bindingId: "phones" },
+        { type: "grid", bindingId: "hotels" },
+      ],
+    };
+    const combinedData = { phones: productData, hotels: hotelRawData };
+    // pathToItems defaults to "." so each source maps from the root
+    // We need to feed data as an array for the default path
+    const result = getFetchedODIFromData(productData, odi);
+    expect(result).not.toBeNull();
+    expect(result!.dataBinding).toHaveLength(2);
+    spy.mockRestore();
+  });
+
+  test("should assign malleability defaults via denormalization", () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const productData = phoneRawData.filter((d) => d.type === "product");
+    const odi = makeODI();
+    const result = getFetchedODIFromData(productData, odi);
+
+    // denormalizeODI calls denormalizeMalleability which provides defaults
+    expect(result).not.toBeNull();
+    expect(result!.malleability).toBeDefined();
+    expect(result!.malleability!.disabled).toBe(false);
+    spy.mockRestore();
+  });
+
+  test("should assign default overview id and type", () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const productData = phoneRawData.filter((d) => d.type === "product");
+    const odi = makeODI(); // overview has no id
+    const result = getFetchedODIFromData(productData, odi);
+
+    expect(result).not.toBeNull();
+    // denormalizeOverview assigns id from overviewIndex if missing
+    expect(result!.overviews[0].id).toBeDefined();
     spy.mockRestore();
   });
 });
